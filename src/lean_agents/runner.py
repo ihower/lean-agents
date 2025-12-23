@@ -1,9 +1,117 @@
 import json
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, AsyncIterator
 
 from openai import AsyncOpenAI
 
 from .agent import Agent
+
+
+@dataclass
+class StreamEvent:
+    """Event emitted during streaming."""
+
+    type: str
+    data: Any = None
+
+
+class StreamedRunResult:
+    """
+    Result object returned by Runner.run_streamed().
+
+    Provides streaming access to events and final results after completion.
+    """
+
+    def __init__(self, agent: Agent, original_input: list[dict], client: AsyncOpenAI):
+        self._agent = agent
+        self._original_input = original_input
+        self._client = client
+        self._new_items: list[dict] = []
+        self._usages: list[dict] = []
+        self._completed = False
+
+    @property
+    def original_input(self) -> list[dict]:
+        return self._original_input
+
+    @property
+    def new_items(self) -> list[dict]:
+        return self._new_items
+
+    @property
+    def usages(self) -> list[dict]:
+        return self._usages
+
+    @property
+    def final_output(self) -> str:
+        """Get the final text response from the agent."""
+        if not self._completed:
+            raise RuntimeError("Cannot access final_output before streaming completes")
+        return self._new_items[-1]["content"][0]["text"]
+
+    def to_input_list(self) -> list[dict]:
+        """Get complete conversation history for multi-turn conversations."""
+        if not self._completed:
+            raise RuntimeError("Cannot access to_input_list before streaming completes")
+        return self._original_input + self._new_items
+
+    async def stream_events(self) -> AsyncIterator[StreamEvent]:
+        """
+        Stream events from the agent execution.
+
+        Yields:
+            StreamEvent objects with type and data
+
+        Event types:
+            - "raw_response_event": Raw event from OpenAI API
+            - "run_item_stream_event": When an item (message, function_call) is completed
+            - "agent_run_completed": When the entire run is completed
+        """
+        turn_input = list(self._original_input)
+        has_function_call = False
+
+        while turn_input:
+            stream = await self._client.responses.create(
+                model=self._agent.model,
+                instructions=self._agent.instructions,
+                tools=self._agent.tools_schema,
+                input=turn_input,
+                stream=True,
+            )
+            has_function_call = False
+
+            async for event in stream:
+                # Yield raw event
+                yield StreamEvent(type="raw_response_event", data=event)
+
+                if event.type == "response.output_item.done":
+                    item = event.item
+                    item_dict = item.model_dump(exclude_unset=True)
+                    item_dict.pop("status", None)
+                    self._new_items.append(item_dict)
+
+                    # Yield item completion event
+                    yield StreamEvent(type="run_item_stream_event", data=item_dict)
+
+                    func_output = Runner._handle_function_call_item(item, self._agent)
+                    if func_output:
+                        has_function_call = True
+                        self._new_items += func_output
+
+                if event.type == "response.completed":
+                    usage = event.response.usage.model_dump()
+                    usage["agent_name"] = self._agent.name
+                    usage["model_name"] = event.response.model
+                    usage["response_id"] = event.response.id
+                    self._usages.append(usage)
+
+            if has_function_call:
+                turn_input = self._original_input + self._new_items
+            else:
+                turn_input = []
+
+        self._completed = True
+        yield StreamEvent(type="agent_run_completed", data=None)
 
 
 class RunResult:
@@ -110,50 +218,42 @@ class Runner:
             >>> print(result.final_output)
             '12'
         """
+        streamed = Runner.run_streamed(agent, input)
+
+        # Consume all events to complete the run
+        async for _ in streamed.stream_events():
+            pass
+
+        return RunResult(
+            original_input=streamed.original_input,
+            new_items=streamed.new_items,
+            usages=streamed.usages,
+        )
+
+    @staticmethod
+    def run_streamed(agent: Agent, input: str | list) -> StreamedRunResult:
+        """
+        Run the agent with streaming events.
+
+        Args:
+            agent: The Agent configuration to run
+            input: The user's input text or list of input items
+
+        Returns:
+            StreamedRunResult object that can be iterated for events
+
+        Example:
+            >>> agent = Agent(instructions="...", tools=[add])
+            >>> result = Runner.run_streamed(agent, "Tell me a joke")
+            >>> async for event in result.stream_events():
+            ...     if event.type == "raw_response_event":
+            ...         print(event.data)
+            >>> print(result.final_output)
+        """
         if isinstance(input, str):
             original_input = [{"role": "user", "content": input}]
         else:
-            original_input = list(input)  # copy to avoid modifying original
+            original_input = list(input)
 
         client = Runner._get_client(agent)
-        turn_input = list(original_input)
-        new_items = []
-        usages = []
-        has_function_call = False
-
-        while turn_input:
-            stream = await client.responses.create(
-                model=agent.model,
-                instructions=agent.instructions,
-                tools=agent.tools_schema,
-                input=turn_input,
-                stream=True,
-            )
-            has_function_call = False
-
-            async for event in stream:
-                if event.type == "response.output_item.done":
-                    item = event.item
-                    item_dict = item.model_dump(exclude_unset=True)
-                    item_dict.pop("status", None)  # Remove status field not accepted by API
-                    new_items.append(item_dict)
-
-                    func_output = Runner._handle_function_call_item(item, agent)
-                    if func_output:
-                        has_function_call = True
-                        new_items += func_output
-
-                if event.type == "response.completed":
-                    usage = event.response.usage.model_dump()
-                    usage["agent_name"] = agent.name
-                    usage["model_name"] = event.response.model
-                    usage["response_id"] = event.response.id
-                    usages.append(usage)
-
-            # If there were function calls, continue with full context
-            if has_function_call:
-                turn_input = original_input + new_items
-            else:
-                turn_input = []
-
-        return RunResult(original_input=original_input, new_items=new_items, usages=usages)
+        return StreamedRunResult(agent=agent, original_input=original_input, client=client)
