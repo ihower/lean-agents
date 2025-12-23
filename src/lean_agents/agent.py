@@ -12,6 +12,7 @@ class Agent:
     use AsyncRunner to run the agent.
 
     Attributes:
+        name: Name of the agent
         instructions: System instructions for the agent
         model: The OpenAI model to use
         api_key: OpenAI API key (optional, uses OPENAI_API_KEY env var if not provided)
@@ -25,14 +26,15 @@ class Agent:
         >>> agent = Agent(
         ...     instructions="You are a helpful assistant.",
         ...     tools=[add],
-        ...     model="gpt-4o-mini"
+        ...     model="gpt-4.1-mini"
         ... )
         >>> runner = AsyncRunner()
         >>> result = await runner.run(agent, "What is 2 + 3?")
     """
 
+    name: str = ""
     instructions: str = ""
-    model: str = "gpt-4o-mini"
+    model: str = "gpt-4.1-mini"
     api_key: str | None = None
     tools: dict[str, Callable] = {}
     tools_schema: list[dict[str, Any]] = []
@@ -41,7 +43,8 @@ class Agent:
         self,
         instructions: str,
         tools: list[Callable],
-        model: str = "gpt-4o-mini",
+        name: str = "",
+        model: str = "gpt-4.1-mini",
         api_key: str | None = None,
     ):
         """
@@ -50,9 +53,11 @@ class Agent:
         Args:
             instructions: System instructions that guide the agent's behavior
             tools: List of callable functions that the agent can use
-            model: OpenAI model name (default: "gpt-4o-mini")
+            name: Name of the agent (optional)
+            model: OpenAI model name (default: "gpt-4.1-mini")
             api_key: OpenAI API key (if not provided, uses OPENAI_API_KEY env var)
         """
+        self.name = name
         self.instructions = instructions
         self.model = model
         self.api_key = api_key

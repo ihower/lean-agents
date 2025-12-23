@@ -48,7 +48,7 @@ async def main():
         Use the appropriate tool based on the user's question.
         For math problems, show your work step by step.""",
         tools=[add, multiply, divide, get_weather],
-        model="gpt-4o-mini",
+        model="gpt-4.1-mini",
     )
 
     # Example 1: Math calculation

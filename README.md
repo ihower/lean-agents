@@ -36,7 +36,7 @@ async def main():
     agent = Agent(
         instructions="You are a helpful assistant that can handle adding numbers with tool `add`.",
         tools=[add],
-        model="gpt-4o-mini"
+        model="gpt-4.1-mini"
     )
 
     # Run the agent (async)
@@ -69,7 +69,7 @@ def get_weather(city: str) -> str:
 agent = Agent(
     instructions="Your system instructions here",
     tools=[multiply, get_weather],
-    model="gpt-4o-mini",  # Optional: defaults to gpt-4o-mini
+    model="gpt-4.1-mini",  # Optional: defaults to gpt-4.1-mini
     api_key="your-api-key"  # Optional: uses OPENAI_API_KEY env var if not provided
 )
 ```
@@ -126,7 +126,7 @@ Agent configuration object that holds instructions, tools, and model settings.
 Agent(
     instructions: str,
     tools: list[Callable],
-    model: str = "gpt-4o-mini",
+    model: str = "gpt-4.1-mini",
     api_key: str | None = None
 )
 ```
@@ -134,7 +134,7 @@ Agent(
 **Parameters:**
 - `instructions`: System instructions that guide the agent's behavior
 - `tools`: List of callable functions that the agent can use
-- `model`: OpenAI model name (default: "gpt-4o-mini")
+- `model`: OpenAI model name (default: "gpt-4.1-mini")
 - `api_key`: OpenAI API key (if not provided, uses OPENAI_API_KEY env var)
 
 ### Runner
