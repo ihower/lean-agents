@@ -29,6 +29,7 @@ class StreamedRunResult:
         self._new_items: list[dict] = []
         self._usages: list[dict] = []
         self._completed = False
+        self._model_name = agent.model
 
     @property
     def original_input(self) -> list[dict]:
@@ -43,6 +44,10 @@ class StreamedRunResult:
         return self._usages
 
     @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
     def final_output(self) -> str:
         """Get the final text response from the agent."""
         if not self._completed:
@@ -53,7 +58,13 @@ class StreamedRunResult:
         """Get complete conversation history for multi-turn conversations."""
         if not self._completed:
             raise RuntimeError("Cannot access to_input_list before streaming completes")
-        return self._original_input + self._new_items
+        provider_data = {"model_name": self._model_name, "provider": "openai"}
+        result = []
+        for item in self._original_input + self._new_items:
+            item_copy = dict(item)
+            item_copy["provider_data"] = provider_data
+            result.append(item_copy)
+        return result
 
     async def stream_events(self) -> AsyncIterator[StreamEvent]:
         """
@@ -122,12 +133,14 @@ class RunResult:
         original_input: The original input passed to Runner.run()
         new_items: New items generated during this run (response items + tool outputs)
         usages: List of usage information from each API call
+        model_name: The model used for this run
     """
 
-    def __init__(self, original_input: list[dict], new_items: list[dict], usages: list[dict]):
+    def __init__(self, original_input: list[dict], new_items: list[dict], usages: list[dict], model_name: str):
         self.original_input = original_input
         self.new_items = new_items
         self.usages = usages
+        self.model_name = model_name
 
     @property
     def final_output(self) -> str:
@@ -146,7 +159,13 @@ class RunResult:
             >>> new_input = result.to_input_list() + [{"role": "user", "content": "Follow up"}]
             >>> result2 = await Runner.run(agent, new_input)
         """
-        return self.original_input + self.new_items
+        provider_data = {"model_name": self.model_name, "provider": "openai"}
+        result = []
+        for item in self.original_input + self.new_items:
+            item_copy = dict(item)
+            item_copy["provider_data"] = provider_data
+            result.append(item_copy)
+        return result
 
 
 class Runner:
@@ -228,6 +247,7 @@ class Runner:
             original_input=streamed.original_input,
             new_items=streamed.new_items,
             usages=streamed.usages,
+            model_name=streamed.model_name,
         )
 
     @staticmethod
@@ -253,7 +273,12 @@ class Runner:
         if isinstance(input, str):
             original_input = [{"role": "user", "content": input}]
         else:
-            original_input = list(input)
+            # Strip provider_data from input items (it's for tracking, not for API)
+            original_input = []
+            for item in input:
+                item_copy = dict(item)
+                item_copy.pop("provider_data", None)
+                original_input.append(item_copy)
 
         client = Runner._get_client(agent)
         return StreamedRunResult(agent=agent, original_input=original_input, client=client)
