@@ -9,7 +9,8 @@ A lightweight Python library for building AI agents with function calling capabi
 - **Automatic Schema Generation** - Convert Python functions to OpenAI function calling schemas
 - **Multiple Tools** - Support for multiple tools/functions per agent
 - **Type-Safe** - Full type hints support for better IDE integration
-- **Streaming Responses** - Real-time response processing
+- **Streaming Responses** - Real-time response processing with `run_streamed()`
+- **Multi-turn Conversations** - Built-in support via `to_input_list()`
 
 ## Installation
 
@@ -32,14 +33,12 @@ def add(a: int, b: int) -> int:
     return int(a) + int(b)
 
 async def main():
-    # Create an agent configuration
     agent = Agent(
-        instructions="You are a helpful assistant that can handle adding numbers with tool `add`.",
+        name="MathAssistant",
+        instructions="You are a helpful assistant that can handle adding numbers.",
         tools=[add],
-        model="gpt-4.1-mini"
     )
 
-    # Run the agent (async)
     result = await Runner.run(agent, "What is 123 + 456?")
     print(result.final_output)
 
@@ -59,7 +58,6 @@ def multiply(a: int, b: int) -> int:
 
 def get_weather(city: str) -> str:
     """Get the weather for a city."""
-    # Your implementation here
     return f"Weather in {city}: Sunny, 25°C"
 ```
 
@@ -67,65 +65,82 @@ def get_weather(city: str) -> str:
 
 ```python
 agent = Agent(
-    instructions="Your system instructions here",
+    name="MyAgent",                    # Optional: agent name for tracking
+    instructions="Your instructions",
     tools=[multiply, get_weather],
-    model="gpt-4.1-mini",  # Optional: defaults to gpt-4.1-mini
-    api_key="your-api-key"  # Optional: uses OPENAI_API_KEY env var if not provided
+    model="gpt-4.1-mini",              # Optional: defaults to gpt-4.1-mini
+    api_key="your-api-key"             # Optional: uses OPENAI_API_KEY env var
 )
 ```
 
 ### Running the Agent
 
-Lean Agents provides both async and sync execution methods, similar to OpenAI's agents SDK:
-
-**Async execution (recommended):**
 ```python
 async def run_example():
-    # Execute agent asynchronously
     result = await Runner.run(agent, "What is 15 times 23?")
 
-    # Access the final answer
-    print(result.final_output)
-
-    # Access all interaction items (messages, function calls, etc.)
-    for item in result.items:
-        print(item)
+    print(result.final_output)      # The final text response
+    print(result.new_items)         # All generated items (messages, function calls, etc.)
+    print(result.usages)            # Token usage information
 ```
 
-**Sync execution:**
-```python
-def run_example_sync():
-    # Execute agent synchronously
-    result = Runner.run_sync(agent, "What is 15 times 23?")
+### Streaming Responses
 
-    # Access the final answer
+Use `run_streamed()` for real-time streaming:
+
+```python
+from openai.types.responses import ResponseTextDeltaEvent
+
+async def stream_example():
+    result = Runner.run_streamed(agent, "Tell me a joke")
+
+    async for event in result.stream_events():
+        if event.type == "raw_response_event":
+            if isinstance(event.data, ResponseTextDeltaEvent):
+                print(event.data.delta, end="", flush=True)
+
     print(result.final_output)
+```
+
+### Multi-turn Conversations
+
+Use `to_input_list()` to continue conversations:
+
+```python
+async def multi_turn_example():
+    # First turn
+    result1 = await Runner.run(agent, "What is 10 + 20?")
+    print(result1.final_output)  # "30"
+
+    # Second turn - continue the conversation
+    new_input = result1.to_input_list() + [
+        {"role": "user", "content": "Now multiply that by 2"}
+    ]
+    result2 = await Runner.run(agent, new_input)
+    print(result2.final_output)  # "60"
 ```
 
 ## Examples
 
-See the `examples/` directory for more examples:
+See the `examples/` directory:
 
-- `basic_example.py` - Simple addition example
+- `basic_example.py` - Simple tool usage and multi-turn conversation
 - `advanced_example.py` - Multiple tools and complex interactions
-
-To run an example:
+- `stream_example.py` - Streaming responses
 
 ```bash
-cd examples
-python basic_example.py
+uv run examples/basic_example.py
 ```
 
 ## API Reference
 
 ### Agent
 
-Agent configuration object that holds instructions, tools, and model settings.
-
 ```python
 Agent(
     instructions: str,
     tools: list[Callable],
+    name: str = "",
     model: str = "gpt-4.1-mini",
     api_key: str | None = None
 )
@@ -134,56 +149,59 @@ Agent(
 **Parameters:**
 - `instructions`: System instructions that guide the agent's behavior
 - `tools`: List of callable functions that the agent can use
+- `name`: Name of the agent (optional, used in usage tracking)
 - `model`: OpenAI model name (default: "gpt-4.1-mini")
 - `api_key`: OpenAI API key (if not provided, uses OPENAI_API_KEY env var)
 
 ### Runner
 
-Static executor class for running agents. Provides both async and sync methods.
+#### `async run(agent, input) -> RunResult`
 
-**Static Methods:**
+Run the agent and wait for completion.
 
-#### `async run(agent: Agent, input: str) -> RunResult`
-
-Run the agent asynchronously with user input.
-
-**Parameters:**
-- `agent`: The Agent configuration to execute
-- `input`: The user's input text
-
-**Returns:** `RunResult` object with:
-- `final_output`: The final text response from the agent
-- `items`: List of all response items (messages, function calls, reasoning, etc.)
-
-**Example:**
 ```python
 result = await Runner.run(agent, "Your question here")
-print(result.final_output)
 ```
 
-#### `run_sync(agent: Agent, input: str) -> RunResult`
+#### `run_streamed(agent, input) -> StreamedRunResult`
 
-Run the agent synchronously with user input.
+Run the agent with streaming events.
 
-**Parameters:**
-- `agent`: The Agent configuration to execute
-- `input`: The user's input text
-
-**Returns:** `RunResult` object (same as async version)
-
-**Example:**
 ```python
-result = Runner.run_sync(agent, "Your question here")
+result = Runner.run_streamed(agent, "Your question here")
+async for event in result.stream_events():
+    # Handle events
+    pass
 print(result.final_output)
 ```
 
 ### RunResult
 
-Result object returned by Runner methods.
+Returned by `Runner.run()`.
 
 **Attributes:**
-- `final_output` (str): The final text response from the agent
-- `items` (list): List of all response items
+- `final_output` (str): The final text response
+- `original_input` (list[dict]): The original input
+- `new_items` (list[dict]): Generated items (messages, function calls, outputs)
+- `usages` (list[dict]): Token usage info with `agent_name`, `model_name`, `response_id`
+
+**Methods:**
+- `to_input_list()`: Get complete conversation history for multi-turn
+
+### StreamedRunResult
+
+Returned by `Runner.run_streamed()`.
+
+**Methods:**
+- `stream_events()`: Async iterator yielding `StreamEvent` objects
+
+**Attributes (available after streaming completes):**
+- `final_output`, `original_input`, `new_items`, `usages`, `to_input_list()`
+
+**Event types:**
+- `raw_response_event`: Raw OpenAI API events (includes text deltas)
+- `run_item_stream_event`: When an item completes
+- `agent_run_completed`: When the run finishes
 
 ## Requirements
 
