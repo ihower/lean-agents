@@ -201,13 +201,13 @@ cd lean-agents
 uv sync --extra dev
 
 # Run tests
-pytest
+uv run pytest tests/ -v
 
 # Format code
-black src/
+uv run black src/
 
 # Lint code
-ruff check src/
+uv run ruff check src/
 ```
 
 ## License
