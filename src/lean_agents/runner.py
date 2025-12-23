@@ -1,10 +1,10 @@
-import json
+"""Runner for executing agent interactions with multi-provider support."""
+
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from openai import AsyncOpenAI
-
 from .agent import Agent
+from .models import BaseModel, GeminiModel, OpenAIModel
 
 
 @dataclass
@@ -22,10 +22,10 @@ class StreamedRunResult:
     Provides streaming access to events and final results after completion.
     """
 
-    def __init__(self, agent: Agent, original_input: list[dict], client: AsyncOpenAI):
+    def __init__(self, agent: Agent, original_input: list[dict], model: BaseModel):
         self._agent = agent
         self._original_input = original_input
-        self._client = client
+        self._model = model
         self._new_items: list[dict] = []
         self._usages: list[dict] = []
         self._completed = False
@@ -58,7 +58,7 @@ class StreamedRunResult:
         """Get complete conversation history for multi-turn conversations."""
         if not self._completed:
             raise RuntimeError("Cannot access to_input_list before streaming completes")
-        provider_data = {"model_name": self._model_name, "provider": "openai"}
+        provider_data = {"model_name": self._model_name, "provider": self._model.provider_name}
         result = []
         for item in self._original_input + self._new_items:
             item_copy = dict(item)
@@ -74,7 +74,7 @@ class StreamedRunResult:
             StreamEvent objects with type and data
 
         Event types:
-            - "raw_response_event": Raw event from OpenAI API
+            - "raw_response_event": Raw event from the API
             - "run_item_stream_event": When an item (message, function_call) is completed
             - "agent_run_completed": When the entire run is completed
         """
@@ -82,12 +82,11 @@ class StreamedRunResult:
         has_function_call = False
 
         while turn_input:
-            stream = await self._client.responses.create(
+            stream = await self._model.fetch_response_stream(
                 model=self._agent.model,
                 instructions=self._agent.instructions,
-                tools=self._agent.tools_schema,
+                tools_schema=self._agent.tools_schema,
                 input=turn_input,
-                stream=True,
             )
             has_function_call = False
 
@@ -95,25 +94,27 @@ class StreamedRunResult:
                 # Yield raw event
                 yield StreamEvent(type="raw_response_event", data=event)
 
-                if event.type == "response.output_item.done":
-                    item = event.item
-                    item_dict = item.model_dump(exclude_unset=True)
-                    item_dict.pop("status", None)
+                if self._model.is_item_done_event(event):
+                    item_dict = self._model.extract_item_from_event(event)
+
+                    # Skip internal items (e.g., Gemini's "thought" content)
+                    if item_dict.get("skip"):
+                        continue
+
                     self._new_items.append(item_dict)
 
                     # Yield item completion event
                     yield StreamEvent(type="run_item_stream_event", data=item_dict)
 
-                    func_output = Runner._handle_function_call_item(item, self._agent)
+                    # Handle function calls using the original event item
+                    # (for OpenAI, we need the original item object for function info)
+                    func_output = self._handle_function_call(event, item_dict)
                     if func_output:
                         has_function_call = True
                         self._new_items += func_output
 
-                if event.type == "response.completed":
-                    usage = event.response.usage.model_dump()
-                    usage["agent_name"] = self._agent.name
-                    usage["model_name"] = event.response.model
-                    usage["response_id"] = event.response.id
+                if self._model.is_response_complete_event(event):
+                    usage = self._model.extract_usage_from_event(event, self._agent.name)
                     self._usages.append(usage)
 
             if has_function_call:
@@ -123,6 +124,34 @@ class StreamedRunResult:
 
         self._completed = True
         yield StreamEvent(type="agent_run_completed", data=None)
+
+    def _handle_function_call(self, event: Any, item_dict: dict) -> list[dict[str, Any]]:
+        """
+        Handle function call items and execute the tool.
+
+        Args:
+            event: The raw event from the API
+            item_dict: The extracted item dictionary
+
+        Returns:
+            List of function call outputs to send back to the API
+        """
+        # Try to get the original item from the event for accurate function info
+        item = getattr(event, "item", None) or item_dict
+
+        if not self._model.is_function_call_item(item):
+            return []
+
+        name, args, call_id = self._model.get_function_call_info(item)
+
+        # Execute the tool
+        if name in self._agent.tools:
+            result = (
+                self._agent.tools[name](**args) if args else self._agent.tools[name]()
+            )
+            return [self._model.convert_tool_result(name, call_id, result)]
+
+        return []
 
 
 class RunResult:
@@ -134,13 +163,22 @@ class RunResult:
         new_items: New items generated during this run (response items + tool outputs)
         usages: List of usage information from each API call
         model_name: The model used for this run
+        provider: The provider used for this run
     """
 
-    def __init__(self, original_input: list[dict], new_items: list[dict], usages: list[dict], model_name: str):
+    def __init__(
+        self,
+        original_input: list[dict],
+        new_items: list[dict],
+        usages: list[dict],
+        model_name: str,
+        provider: str = "openai",
+    ):
         self.original_input = original_input
         self.new_items = new_items
         self.usages = usages
         self.model_name = model_name
+        self.provider = provider
 
     @property
     def final_output(self) -> str:
@@ -159,7 +197,7 @@ class RunResult:
             >>> new_input = result.to_input_list() + [{"role": "user", "content": "Follow up"}]
             >>> result2 = await Runner.run(agent, new_input)
         """
-        provider_data = {"model_name": self.model_name, "provider": "openai"}
+        provider_data = {"model_name": self.model_name, "provider": self.provider}
         result = []
         for item in self.original_input + self.new_items:
             item_copy = dict(item)
@@ -172,6 +210,8 @@ class Runner:
     """
     Runner for executing Agent interactions.
 
+    Supports multiple model providers (OpenAI, Gemini) through a unified interface.
+
     Example:
         >>> agent = Agent(instructions="...", tools=[add])
         >>> result = await Runner.run(agent, "What is 2 + 3?")
@@ -179,45 +219,11 @@ class Runner:
     """
 
     @staticmethod
-    def _get_client(agent: Agent):
-        """Get OpenAI async client."""
-        return AsyncOpenAI(api_key=agent.api_key)
-
-    @staticmethod
-    def _handle_function_call_item(
-        item, agent: Agent
-    ) -> list[dict[str, Any]]:
-        """
-        Handle different types of response items from OpenAI.
-
-        Args:
-            item: Response item from OpenAI stream
-            agent: The Agent configuration with tools
-
-        Returns:
-            List of function call outputs to send back to the API
-        """
-        if item.type == "reasoning":
-            return []
-
-        if item.type == "message":
-            return []
-
-        if item.type == "function_call":
-            args = json.loads(item.arguments or "{}")
-            result = (
-                agent.tools[item.name](**args) if args else agent.tools[item.name]()
-            )
-
-            return [
-                {
-                    "type": "function_call_output",
-                    "call_id": item.call_id,
-                    "output": json.dumps(result),
-                }
-            ]
-
-        return []
+    def _get_model(agent: Agent) -> BaseModel:
+        """Get model instance based on agent's provider."""
+        if agent.provider == "gemini":
+            return GeminiModel(api_key=agent.api_key)
+        return OpenAIModel(api_key=agent.api_key)
 
     @staticmethod
     async def run(agent: Agent, input: str | list) -> RunResult:
@@ -248,6 +254,7 @@ class Runner:
             new_items=streamed.new_items,
             usages=streamed.usages,
             model_name=streamed.model_name,
+            provider=streamed._model.provider_name,
         )
 
     @staticmethod
@@ -280,5 +287,5 @@ class Runner:
                 item_copy.pop("provider_data", None)
                 original_input.append(item_copy)
 
-        client = Runner._get_client(agent)
-        return StreamedRunResult(agent=agent, original_input=original_input, client=client)
+        model = Runner._get_model(agent)
+        return StreamedRunResult(agent=agent, original_input=original_input, model=model)

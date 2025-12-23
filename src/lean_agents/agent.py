@@ -14,10 +14,11 @@ class Agent:
     Attributes:
         name: Name of the agent
         instructions: System instructions for the agent
-        model: The OpenAI model to use
-        api_key: OpenAI API key (optional, uses OPENAI_API_KEY env var if not provided)
+        model: The model to use (e.g., "gpt-4.1-mini" for OpenAI, "gemini-2.5-flash" for Gemini)
+        provider: The model provider ("openai" or "gemini")
+        api_key: API key (optional, uses env var if not provided)
         tools: Dictionary mapping function names to callable functions
-        tools_schema: List of function schemas for OpenAI API
+        tools_schema: List of function schemas for the API
 
     Example:
         >>> def add(a: int, b: int) -> int:
@@ -35,6 +36,7 @@ class Agent:
     name: str = ""
     instructions: str = ""
     model: str = "gpt-4.1-mini"
+    provider: str = "openai"
     api_key: str | None = None
     tools: dict[str, Callable] = {}
     tools_schema: list[dict[str, Any]] = []
@@ -45,6 +47,7 @@ class Agent:
         tools: list[Callable],
         name: str = "",
         model: str = "gpt-4.1-mini",
+        provider: str = "openai",
         api_key: str | None = None,
     ):
         """
@@ -54,12 +57,14 @@ class Agent:
             instructions: System instructions that guide the agent's behavior
             tools: List of callable functions that the agent can use
             name: Name of the agent (optional)
-            model: OpenAI model name (default: "gpt-4.1-mini")
-            api_key: OpenAI API key (if not provided, uses OPENAI_API_KEY env var)
+            model: Model name (default: "gpt-4.1-mini")
+            provider: Model provider - "openai" or "gemini" (default: "openai")
+            api_key: API key (if not provided, uses OPENAI_API_KEY or GEMINI_API_KEY env var)
         """
         self.name = name
         self.instructions = instructions
         self.model = model
+        self.provider = provider
         self.api_key = api_key
         self.tools = {fn.__name__: fn for fn in tools}
         self.tools_schema = [fn_to_schema(fn) for fn in tools]
